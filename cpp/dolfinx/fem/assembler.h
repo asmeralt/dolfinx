@@ -121,6 +121,70 @@ T assemble_scalar(const Form<T, U>& M)
                          make_coefficients_span(coefficients));
 }
 
+/// @brief Integrate functional over mesh entities into per-entity
+/// scalars.
+///
+/// Like assemble_scalar, but returns the contribution of each cell or
+/// facet separately instead of their sum. The caller supplies the form
+/// constants and coefficients for this version, which has efficiency
+/// benefits if the data can be re-used for multiple calls.
+///
+/// @note Values are local to this process.
+/// @param[in] M The form (functional) to integrate.
+/// @param[in] constants The constants that appear in `M`.
+/// @param[in] coefficients The coefficients that appear in `M`.
+/// @return Map from `(integral type, integral index)` to per-entity
+/// values, laid out like the integral's flattened domain array
+/// (Form::domain). On mixed-topology meshes the cell types are
+/// concatenated in order.
+template <dolfinx::scalar T, std::floating_point U>
+std::map<std::pair<IntegralType, int>, std::vector<T>> integrate_scalar(
+    const Form<T, U>& M, std::span<const T> constants,
+    const std::map<std::pair<IntegralType, int>,
+                   std::pair<std::span<const T>, int>>& coefficients)
+{
+  using mdspanx3_t
+      = md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>>;
+
+  std::shared_ptr<const mesh::Mesh<U>> mesh = M.mesh();
+  assert(mesh);
+  std::span x = mesh->geometry().x();
+
+  std::map<std::pair<IntegralType, int>, std::vector<T>> values;
+  const int num_cell_types = mesh->topology()->cell_types().size();
+  for (int cell_type_idx = 0; cell_type_idx < num_cell_types; ++cell_type_idx)
+  {
+    md::mdspan<const std::int32_t, md::dextents<std::size_t, 2>> x_dofmap
+        = mesh->geometry().dofmaps().at(cell_type_idx);
+    for (auto& [key, vals] : impl::integrate_scalar(
+             M, x_dofmap, mdspanx3_t(x.data(), x.size() / 3, 3), constants,
+             coefficients, cell_type_idx))
+    {
+      std::vector<T>& out = values[key];
+      out.insert(out.end(), vals.begin(), vals.end());
+    }
+  }
+  return values;
+}
+
+/// @brief Integrate functional over mesh entities into per-entity
+/// scalars.
+///
+/// @note Values are local to this process.
+/// @param[in] M The form (functional) to integrate.
+/// @return Map from `(integral type, integral index)` to per-entity
+/// values (see the overload taking constants and coefficients).
+template <dolfinx::scalar T, std::floating_point U>
+std::map<std::pair<IntegralType, int>, std::vector<T>>
+integrate_scalar(const Form<T, U>& M)
+{
+  const std::vector<T> constants = pack_constants(M);
+  auto coefficients = allocate_coefficient_storage(M);
+  pack_coefficients(M, coefficients);
+  return integrate_scalar(M, std::span(constants),
+                          make_coefficients_span(coefficients));
+}
+
 // -- Vectors ----------------------------------------------------------------
 
 /// @brief Assemble linear form into a vector.

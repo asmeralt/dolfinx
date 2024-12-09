@@ -41,13 +41,16 @@ namespace dolfinx::fem::impl
 /// cstride)`.
 /// @param[in] cdofs_b Buffer for local element geometry. Size must be
 /// exactly `3 * geometry.dofmap.extent(1)`.
+/// @param[out] values Optional per-cell output (see integrate_scalar).
+/// If non-empty, the contribution of `cells[index]` is added to
+/// `values[index]` instead of to the returned sum, which is then zero.
 /// @return Sum of the kernel's contributions over `cells`.
 template <dolfinx::scalar T, MDSpan2Int32 XD, std::floating_point U>
 T assemble_cells_scalar(
     GeometryPack<XD, U> geometry, const IndexList auto& cells,
     const FEkernel<T, U> auto& kernel, std::span<const T> constants,
     md::mdspan<const T, md::dextents<std::size_t, 2>> coeffs,
-    ScratchBuffer<U> auto cdofs_b)
+    ScratchBuffer<U> auto cdofs_b, std::span<T> values = {})
 {
   T value(0);
   if (std::ranges::empty(cells))
@@ -67,8 +70,9 @@ T assemble_cells_scalar(
     std::int32_t c = cells[index];
 
     gather_cell_coordinates(geometry, c, cdofs_b.data());
-    kernel(&value, coeffs_data + index * cstride, constants.data(),
-           cdofs_b.data(), nullptr, nullptr, nullptr);
+    T* out = values.empty() ? &value : &values[index];
+    kernel(out, coeffs_data + index * cstride, constants.data(), cdofs_b.data(),
+           nullptr, nullptr, nullptr);
   }
 
   return value;
@@ -104,6 +108,10 @@ T assemble_cells_scalar(
 /// permutations are not required.
 /// @param[in] cdofs_b Buffer for local element geometry. Size must be
 /// exactly `3 * geometry.dofmap.extent(1)`.
+/// @param[out] values Optional per-entity output (see integrate_scalar),
+/// indexed like the flattened `(cell, local entity)` array. If
+/// non-empty, the contribution of entity `f` is added to
+/// `values[2 * f]` instead of to the returned sum, which is then zero.
 /// @return Sum of the kernel's contributions over `entities`.
 template <dolfinx::scalar T, MDSpan2Int32 XD, std::floating_point U>
 T assemble_entities_scalar(
@@ -114,7 +122,7 @@ T assemble_entities_scalar(
     const FEkernel<T, U> auto& kernel, std::span<const T> constants,
     md::mdspan<const T, md::dextents<std::size_t, 2>> coeffs,
     md::mdspan<const std::uint8_t, md::dextents<std::size_t, 2>> perms,
-    ScratchBuffer<U> auto cdofs_b)
+    ScratchBuffer<U> auto cdofs_b, std::span<T> values = {})
 {
   T value(0);
   if (entities.empty())
@@ -137,7 +145,8 @@ T assemble_entities_scalar(
 
     // Permutations
     std::uint8_t perm = perms.empty() ? 0 : perms(cell, local_entity);
-    kernel(&value, coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
+    T* out = values.empty() ? &value : &values[2 * f];
+    kernel(out, coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
            &local_entity, &perm, nullptr);
   }
 
@@ -166,6 +175,10 @@ T assemble_entities_scalar(
 /// permutations are not required.
 /// @param[in] cdofs_b Buffer for local element geometry. Size must be
 /// exactly `2 * 3 * geometry.dofmap.extent(1)`.
+/// @param[out] values Optional per-facet output (see integrate_scalar),
+/// indexed like the flattened `(cell0, facet0, cell1, facet1)` array.
+/// If non-empty, the contribution of facet `f` is added to
+/// `values[4 * f]` instead of to the returned sum, which is then zero.
 /// @return Sum of the kernel's contributions over `facets`.
 template <dolfinx::scalar T, MDSpan2Int32 XD, std::floating_point U>
 T assemble_interior_facets_scalar(
@@ -178,7 +191,7 @@ T assemble_interior_facets_scalar(
                                     md::dynamic_extent>>
         coeffs,
     md::mdspan<const std::uint8_t, md::dextents<std::size_t, 2>> perms,
-    ScratchBuffer<U> auto cdofs_b)
+    ScratchBuffer<U> auto cdofs_b, std::span<T> values = {})
 {
   T value(0);
   if (facets.empty())
@@ -207,7 +220,8 @@ T assemble_interior_facets_scalar(
                           ? std::array<std::uint8_t, 2>{0, 0}
                           : std::array{perms(cells[0], local_facet[0]),
                                        perms(cells[1], local_facet[1])};
-    kernel(&value, coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
+    T* out = values.empty() ? &value : &values[4 * f];
+    kernel(out, coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
            local_facet.data(), perm.data(), nullptr);
   }
 
@@ -338,6 +352,137 @@ T assemble_scalar(
   }
 
   return value;
+}
+
+/// @brief Integrate a functional per mesh entity, with the mesh
+/// geometry provided.
+///
+/// Like assemble_scalar, but each cell's/facet's contribution is
+/// returned separately instead of being summed.
+///
+/// @tparam T Scalar type.
+/// @tparam U Geometry (coordinate) scalar type.
+/// @param[in] M Functional to integrate.
+/// @param[in] x_dofmap Dofmap for the mesh geometry.
+/// @param[in] x Mesh coordinates.
+/// @param[in] constants Packed constants that appear in `M`.
+/// @param[in] coefficients Packed coefficients that appear in `M`.
+/// @param[in] cell_type_idx Index of the cell type to integrate over.
+/// @return Map from `(integral type, integral index)` to the values for
+/// this cell type on the local process. Each vector has the length of
+/// the integral's flattened domain array (Form::domain); an entity's
+/// value sits at the position of its first entry in that array.
+template <dolfinx::scalar T, std::floating_point U>
+std::map<std::pair<IntegralType, int>, std::vector<T>> integrate_scalar(
+    const fem::Form<T, U>& M, mdspan2_t x_dofmap,
+    md::mdspan<const U, md::extents<std::size_t, md::dynamic_extent, 3>> x,
+    std::span<const T> constants,
+    const std::map<std::pair<IntegralType, int>,
+                   std::pair<std::span<const T>, int>>& coefficients,
+    std::size_t cell_type_idx)
+{
+  std::shared_ptr<const mesh::Mesh<U>> mesh = M.mesh();
+  assert(mesh);
+
+  // Sized for the worst case (interior facets, which touch two cells).
+  std::vector<U> cdofs_b(2 * 3 * x_dofmap.extent(1));
+  std::span cdofs_b1 = std::span(cdofs_b).first(3 * x_dofmap.extent(1));
+  GeometryPack geometry{x_dofmap, x};
+
+  std::map<std::pair<IntegralType, int>, std::vector<T>> values;
+  for (int i = 0; i < M.num_integrals(IntegralType::cell, cell_type_idx); ++i)
+  {
+    auto fn = M.kernel(IntegralType::cell, i, cell_type_idx);
+    assert(fn);
+    auto& [coeffs, cstride] = coefficients.at({IntegralType::cell, i});
+    std::span<const std::int32_t> cells
+        = M.domain(IntegralType::cell, i, cell_type_idx);
+    assert(cells.size() * cstride == coeffs.size());
+
+    std::vector<T> scalars(cells.size(), 0);
+    impl::assemble_cells_scalar(
+        geometry, cells, fn, constants,
+        md::mdspan(coeffs.data(), cells.size(), cstride), cdofs_b1,
+        std::span(scalars));
+    values.emplace(std::pair{IntegralType::cell, i}, std::move(scalars));
+  }
+
+  md::mdspan<const std::uint8_t, md::dextents<std::size_t, 2>> facet_perms;
+  if (M.needs_facet_permutations())
+  {
+    facet_perms = mesh::entity_permutations(
+        *mesh->topology_mutable(),
+        integral_entity_dim(IntegralType::interior_facet,
+                            mesh->topology()->dim()),
+        cell_type_idx);
+  }
+
+  for (int i = 0;
+       i < M.num_integrals(IntegralType::interior_facet, cell_type_idx); ++i)
+  {
+    auto fn = M.kernel(IntegralType::interior_facet, i, cell_type_idx);
+    assert(fn);
+    auto& [coeffs, cstride]
+        = coefficients.at({IntegralType::interior_facet, i});
+    std::span facets = M.domain(IntegralType::interior_facet, i, cell_type_idx);
+
+    // Two values per each adj. cell (cell index and local facet index).
+    constexpr std::size_t shape1 = 4;
+    assert((facets.size() / shape1) * 2 * cstride == coeffs.size());
+
+    std::vector<T> scalars(facets.size(), 0);
+    impl::assemble_interior_facets_scalar(
+        geometry,
+        md::mdspan<const std::int32_t,
+                   md::extents<std::size_t, md::dynamic_extent, 2, 2>>(
+            facets.data(), facets.size() / shape1, 2, 2),
+        fn, constants,
+        md::mdspan<const T, md::extents<std::size_t, md::dynamic_extent, 2,
+                                        md::dynamic_extent>>(
+            coeffs.data(), facets.size() / shape1, 2, cstride),
+        facet_perms, std::span(cdofs_b), std::span(scalars));
+    values.emplace(std::pair{IntegralType::interior_facet, i},
+                   std::move(scalars));
+  }
+
+  for (auto itg_type : {fem::IntegralType::exterior_facet,
+                        fem::IntegralType::vertex, fem::IntegralType::ridge})
+  {
+    const int num_itg = M.num_integrals(itg_type, cell_type_idx);
+    if (num_itg == 0)
+      continue;
+
+    md::mdspan<const std::uint8_t, md::dextents<std::size_t, 2>> perms;
+    if (M.needs_facet_permutations())
+    {
+      perms = mesh::entity_permutations(
+          *mesh->topology_mutable(),
+          integral_entity_dim(itg_type, mesh->topology()->dim()),
+          cell_type_idx);
+    }
+
+    for (int i = 0; i < num_itg; ++i)
+    {
+      auto fn = M.kernel(itg_type, i, cell_type_idx);
+      assert(fn);
+      auto& [coeffs, cstride] = coefficients.at({itg_type, i});
+      std::span entities = M.domain(itg_type, i, cell_type_idx);
+      assert((entities.size() / 2) * cstride == coeffs.size());
+
+      std::vector<T> scalars(entities.size(), 0);
+      impl::assemble_entities_scalar(
+          geometry,
+          md::mdspan<const std::int32_t,
+                     md::extents<std::size_t, md::dynamic_extent, 2>>(
+              entities.data(), entities.size() / 2, 2),
+          fn, constants,
+          md::mdspan(coeffs.data(), entities.size() / 2, cstride), perms,
+          cdofs_b1, std::span(scalars));
+      values.emplace(std::pair{itg_type, i}, std::move(scalars));
+    }
+  }
+
+  return values;
 }
 
 } // namespace dolfinx::fem::impl

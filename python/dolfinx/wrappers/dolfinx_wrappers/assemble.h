@@ -350,6 +350,21 @@ void declare_assembly_functions(nanobind::module_& m)
       nb::arg("M"), nb::arg("constants"), nb::arg("coefficients"),
       "Assemble functional over mesh with provided constants and "
       "coefficients");
+  m.def(
+      "integrate_scalar",
+      [](const dolfinx::fem::Form<T, U>& M,
+         nb::ndarray<const T, nb::ndim<1>, nb::c_contig> constants,
+         const std::map<std::pair<dolfinx::fem::IntegralType, int>,
+                        nb::ndarray<const T, nb::ndim<2>, nb::c_contig>>&
+             coefficients)
+      {
+        return dolfinx::fem::integrate_scalar(
+            M, std::span(constants.data(), constants.size()),
+            dolfinx_wrappers::py_to_cpp_coeffs(coefficients));
+      },
+      nb::arg("M"), nb::arg("constants"), nb::arg("coefficients"),
+      "Integrate functional over mesh entities with provided constants and "
+      "coefficients");
   // Vector
   m.def(
       "assemble_vector",
