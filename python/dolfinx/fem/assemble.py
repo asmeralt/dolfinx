@@ -227,8 +227,10 @@ def integrate_scalar(M: Form, constants=None, coeffs=None):
         To compute the functional value on the whole domain, the output
         of this function is typically summed across all MPI ranks.
     """
-    constants = constants or _pack_constants(M._cpp_object)
-    coeffs = coeffs or _pack_coefficients(M._cpp_object)
+    if constants is None:
+        constants = _pack_constants(M._cpp_object)
+    if coeffs is None:
+        coeffs = _pack_coefficients(M._cpp_object)
     return _cpp.fem.integrate_scalar(M._cpp_object, constants, coeffs)
 
 
