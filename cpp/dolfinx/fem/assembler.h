@@ -134,7 +134,7 @@ T assemble_scalar(const Form<T, U>& M)
 /// @param[in] constants The constants that appear in `M`.
 /// @param[in] coefficients The coefficients that appear in `M`.
 /// @return Map from `(integral type, integral index)` to per-entity
-/// values, laid out like the integral's flattened domain array
+/// values, one per entity in the order of the integral's domain
 /// (Form::domain). On mixed-topology meshes the cell types are
 /// concatenated in order.
 template <dolfinx::scalar T, std::floating_point U>

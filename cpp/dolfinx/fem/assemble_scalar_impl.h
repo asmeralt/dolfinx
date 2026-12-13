@@ -109,9 +109,9 @@ T assemble_cells_scalar(
 /// @param[in] cdofs_b Buffer for local element geometry. Size must be
 /// exactly `3 * geometry.dofmap.extent(1)`.
 /// @param[out] values Optional per-entity output (see integrate_scalar),
-/// indexed like the flattened `(cell, local entity)` array. If
-/// non-empty, the contribution of entity `f` is added to
-/// `values[2 * f]` instead of to the returned sum, which is then zero.
+/// one value per entity. If non-empty, the contribution of entity `f`
+/// is added to `values[f]` instead of to the returned sum, which is
+/// then zero.
 /// @return Sum of the kernel's contributions over `entities`.
 template <dolfinx::scalar T, MDSpan2Int32 XD, std::floating_point U>
 T assemble_entities_scalar(
@@ -145,7 +145,7 @@ T assemble_entities_scalar(
 
     // Permutations
     std::uint8_t perm = perms.empty() ? 0 : perms(cell, local_entity);
-    T* out = values.empty() ? &value : &values[2 * f];
+    T* out = values.empty() ? &value : &values[f];
     kernel(out, coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
            &local_entity, &perm, nullptr);
   }
@@ -176,9 +176,9 @@ T assemble_entities_scalar(
 /// @param[in] cdofs_b Buffer for local element geometry. Size must be
 /// exactly `2 * 3 * geometry.dofmap.extent(1)`.
 /// @param[out] values Optional per-facet output (see integrate_scalar),
-/// indexed like the flattened `(cell0, facet0, cell1, facet1)` array.
-/// If non-empty, the contribution of facet `f` is added to
-/// `values[4 * f]` instead of to the returned sum, which is then zero.
+/// one value per facet. If non-empty, the contribution of facet `f` is
+/// added to `values[f]` instead of to the returned sum, which is then
+/// zero.
 /// @return Sum of the kernel's contributions over `facets`.
 template <dolfinx::scalar T, MDSpan2Int32 XD, std::floating_point U>
 T assemble_interior_facets_scalar(
@@ -220,7 +220,7 @@ T assemble_interior_facets_scalar(
                           ? std::array<std::uint8_t, 2>{0, 0}
                           : std::array{perms(cells[0], local_facet[0]),
                                        perms(cells[1], local_facet[1])};
-    T* out = values.empty() ? &value : &values[4 * f];
+    T* out = values.empty() ? &value : &values[f];
     kernel(out, coeffs_data + f * cstride, constants.data(), cdofs_b.data(),
            local_facet.data(), perm.data(), nullptr);
   }
@@ -369,9 +369,8 @@ T assemble_scalar(
 /// @param[in] coefficients Packed coefficients that appear in `M`.
 /// @param[in] cell_type_idx Index of the cell type to integrate over.
 /// @return Map from `(integral type, integral index)` to the values for
-/// this cell type on the local process. Each vector has the length of
-/// the integral's flattened domain array (Form::domain); an entity's
-/// value sits at the position of its first entry in that array.
+/// this cell type on the local process. Each vector holds one value per
+/// entity, in the order of the integral's domain (Form::domain).
 template <dolfinx::scalar T, std::floating_point U>
 std::map<std::pair<IntegralType, int>, std::vector<T>> integrate_scalar(
     const fem::Form<T, U>& M, mdspan2_t x_dofmap,
@@ -430,7 +429,7 @@ std::map<std::pair<IntegralType, int>, std::vector<T>> integrate_scalar(
     constexpr std::size_t shape1 = 4;
     assert((facets.size() / shape1) * 2 * cstride == coeffs.size());
 
-    std::vector<T> scalars(facets.size(), 0);
+    std::vector<T> scalars(facets.size() / shape1, 0);
     impl::assemble_interior_facets_scalar(
         geometry,
         md::mdspan<const std::int32_t,
@@ -469,7 +468,7 @@ std::map<std::pair<IntegralType, int>, std::vector<T>> integrate_scalar(
       std::span entities = M.domain(itg_type, i, cell_type_idx);
       assert((entities.size() / 2) * cstride == coeffs.size());
 
-      std::vector<T> scalars(entities.size(), 0);
+      std::vector<T> scalars(entities.size() / 2, 0);
       impl::assemble_entities_scalar(
           geometry,
           md::mdspan<const std::int32_t,

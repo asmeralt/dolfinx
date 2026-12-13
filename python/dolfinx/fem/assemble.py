@@ -215,7 +215,9 @@ def integrate_scalar(M: Form, constants=None, coeffs=None):
             any required coefficients will be computed.
 
     Returns:
-        The computed scalars over the mesh.
+        For each ``(integral type, integral index)``, one value per
+        entity (cell or facet) in that integral's domain, in domain
+        order.
 
     Note:
         Passing `constants` and `coefficients` is a performance
