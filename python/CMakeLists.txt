@@ -124,6 +124,8 @@ target_compile_features(cpp PRIVATE cxx_std_20)
 
 # Add DOLFINx libraries
 target_link_libraries(cpp PRIVATE dolfinx::dolfinx)
+#find_package(ZLIB)
+#target_link_libraries(cpp PRIVATE ZLIB::ZLIB)
 # UUID requires bcrypt to be linked on Windows, broken in vcpkg.
 # https://github.com/microsoft/vcpkg/issues/4481
 if(WIN32)

@@ -146,6 +146,9 @@ if(_DOLFINX_USE_HDF5 AND HDF5_FOUND)
   target_compile_definitions(dolfinx PUBLIC HAS_HDF5)
 endif()
 
+# ZLIB
+#target_link_libraries(dolfinx PUBLIC ZLIB::ZLIB)
+
 # ADIOS2
 if(_DOLFINX_USE_ADIOS2 AND ADIOS2_FOUND)
   # ADIOS2 2.11 and later
