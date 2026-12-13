@@ -25,6 +25,10 @@
 /cpp/local
 /cpp/local.*
 
+#VCPKG install
+cpp/vcpkg_installed
+cpp/vcpkg_installed.*
+
 # Documentation
 generated_rst_files
 mock_cpp_modules.py
