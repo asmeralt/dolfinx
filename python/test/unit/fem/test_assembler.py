@@ -35,6 +35,7 @@ from dolfinx.fem import (
     pack_coefficients,
     pack_constants,
 )
+from dolfinx.fem.assemble import integrate_scalar
 from dolfinx.mesh import (
     CellType,
     GhostMode,
@@ -87,6 +88,67 @@ def test_assemble_functional_ds(mode, dtype) -> None:
     value = assemble_scalar(M)
     value = mesh.comm.allreduce(value, op=MPI.SUM)
     assert value == pytest.approx(4.0, 1e-6)
+
+
+@pytest.mark.parametrize("mode", [GhostMode.none, GhostMode.shared_facet])
+@dtype_parametrize
+def test_integrate_scalar(mode, dtype) -> None:
+    """integrate_scalar returns one value per entity, in domain order."""
+    xtype = dtype(0).real.dtype
+    msh = create_unit_square(MPI.COMM_WORLD, 8, 8, ghost_mode=mode, dtype=xtype)
+    rtol = float(np.sqrt(np.finfo(xtype).eps))
+    h = 1 / 8
+
+    # Cells: for x[0] * dx, each cell's value is its area times the x
+    # coordinate of its centroid.
+    x = ufl.SpatialCoordinate(msh)
+    M = form(x[0] * dx, dtype=dtype)
+    values = integrate_scalar(M)
+    assert list(values) == [(fem.IntegralType.cell, 0)]
+    v = np.asarray(values[(fem.IntegralType.cell, 0)])
+    cells = M._cpp_object.domains(fem.IntegralType.cell, 0)
+    p = msh.geometry.x[msh.geometry.dofmaps[0][cells]]
+    a, b = p[:, 1, :2] - p[:, 0, :2], p[:, 2, :2] - p[:, 0, :2]
+    area = 0.5 * np.abs(a[:, 0] * b[:, 1] - a[:, 1] * b[:, 0])
+    assert v.shape == (cells.shape[0],)
+    assert np.allclose(v, area * p[:, :, 0].mean(axis=1), rtol=rtol)
+
+    # Exterior facets: one value, the facet length, per boundary facet.
+    M = form(1.0 * ds(domain=msh), dtype=dtype)
+    itg = (fem.IntegralType.exterior_facet, 0)
+    v = np.asarray(integrate_scalar(M)[itg])
+    assert v.shape == (M._cpp_object.domains(*itg).shape[0],)
+    assert np.allclose(v, h, rtol=rtol)
+
+    # Interior facets need the shared-facet ghost mode in parallel.
+    if mode == GhostMode.none and msh.comm.size > 1:
+        return
+
+    # Interior facets: one value per facet, of length h or h * sqrt(2).
+    M = form(1.0 * dS(domain=msh), dtype=dtype)
+    itg = (fem.IntegralType.interior_facet, 0)
+    v = np.asarray(integrate_scalar(M)[itg])
+    assert v.shape == (M._cpp_object.domains(*itg).shape[0],)
+    assert np.all(np.isclose(v, h, rtol=rtol) | np.isclose(v, h * np.sqrt(2), rtol=rtol))
+    assert np.sum(v) == pytest.approx(assemble_scalar(M), rel=rtol)
+
+
+@dtype_parametrize
+def test_integrate_scalar_packed_data(dtype) -> None:
+    """integrate_scalar accepts pre-packed constants and coefficients."""
+    xtype = dtype(0).real.dtype
+    msh = create_unit_square(MPI.COMM_WORLD, 4, 4, dtype=xtype)
+    c = Constant(msh, np.array([1, 2], dtype=dtype))
+    u = Function(functionspace(msh, ("Lagrange", 1)), dtype=dtype)
+    u.x.array[:] = 3
+    M = form(inner(c, c) * u * dx, dtype=dtype)
+    expected = integrate_scalar(M)
+    packed = integrate_scalar(M, pack_constants(M), pack_coefficients(M))
+    assert packed.keys() == expected.keys()
+    for key, v in expected.items():
+        assert np.allclose(packed[key], v)
+    rtol = float(np.sqrt(np.finfo(xtype).eps))
+    assert np.sum(packed[(fem.IntegralType.cell, 0)]) == pytest.approx(assemble_scalar(M), rel=rtol)
 
 
 @dtype_parametrize
