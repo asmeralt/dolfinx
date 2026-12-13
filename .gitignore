@@ -127,3 +127,6 @@ _petsc*
 # Files created by demos
 core
 log.txt
+
+# CTest output when ctest is run from the source root
+/Testing/
